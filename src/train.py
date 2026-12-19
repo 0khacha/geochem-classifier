@@ -57,6 +57,7 @@ from src.config import (  # noqa: E402
     CLASSES,
     DEFAULT_DATA_PATH,
     DEFAULT_MODEL_PATH,
+    EXCLUDED_FEATURES,
     RANDOM_STATE,
     RESULTS_DIR,
     TARGET_COL,
@@ -273,17 +274,25 @@ def train(
     results_dir=RESULTS_DIR,
     drop_cols=None,
     random_state=RANDOM_STATE,
+    all_features=False,
 ):
     """Charger, découper, comparer, entraîner, évaluer et sauvegarder.
+
+    Par défaut, les colonnes de ``config.EXCLUDED_FEATURES`` ne sont pas
+    utilisées (voir experiments/robustness) ; ``all_features=True`` les garde.
 
     Returns:
         dict : l'objet sauvegardé (pipeline + métadonnées), avec en plus
         les indices train/test sous la clé ``split`` (non sauvegardés).
     """
     out, results_dir = Path(out), Path(results_dir)
+    excluded = [] if all_features else list(EXCLUDED_FEATURES)
+    drop_cols = list(dict.fromkeys(excluded + list(drop_cols or [])))
     columns = feature_columns(drop_cols)
     keep = [group_col] if group_col else None
     df = load_encoded(data, drop_cols=drop_cols, keep_cols=keep)
+    if excluded:
+        logger.info("Colonnes exclues du modèle de production : %s", excluded)
     X, y = df[columns], df[TARGET_COL]
     groups = df[group_col].astype(str).to_numpy() if group_col else None
 
@@ -316,6 +325,7 @@ def train(
         "pipeline": pipeline,
         "model_name": best,
         "columns": columns,
+        "excluded_features": excluded,
         "classes": [str(c) for c in pipeline.classes_],
         "sklearn_version": sklearn.__version__,
         "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -355,6 +365,8 @@ def main(argv=None):
     parser.add_argument("--drop-cols", nargs="*", default=None,
                         help="Variables à exclure (ex. --drop-cols \"Nb (g/t)\")")
     parser.add_argument("--seed", type=int, default=RANDOM_STATE, help="Graine aléatoire")
+    parser.add_argument("--all-features", action="store_true",
+                        help="Utiliser aussi les colonnes de config.EXCLUDED_FEATURES")
     args = parser.parse_args(argv)
 
     if not 0 < args.test_size < 1:
@@ -364,7 +376,7 @@ def main(argv=None):
     train(
         data=args.data, model=args.model, group_col=args.group_col,
         test_size=args.test_size, out=args.out, results_dir=args.results_dir,
-        drop_cols=args.drop_cols, random_state=args.seed,
+        drop_cols=args.drop_cols, random_state=args.seed, all_features=args.all_features,
     )
 
 

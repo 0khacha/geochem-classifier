@@ -33,6 +33,13 @@ ELEMENT_COLUMNS = [
 ]
 FEATURE_COLUMNS = OXIDE_COLUMNS + ELEMENT_COLUMNS + ["PF (%)"]
 
+# Colonnes acceptées en entrée mais non utilisées par le modèle de production.
+# Décision issue de experiments/robustness (REPORT.md) : Nb et PF ont plus de 30 %
+# de valeurs manquantes, avec un taux très différent selon la classe ; les retirer
+# coûte moins de 0,01 de macro-F1 en validation croisée répétée.
+EXCLUDED_FEATURES = ["Nb (g/t)", "PF (%)"]
+MODEL_FEATURES = [c for c in FEATURE_COLUMNS if c not in EXCLUDED_FEATURES]
+
 # Colonnes où une valeur négative est physiquement possible et doit être
 # conservée telle quelle (la perte au feu peut être négative en cas de gain
 # de masse par oxydation). Pour les autres colonnes, une valeur négative est

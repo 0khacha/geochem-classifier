@@ -1,7 +1,7 @@
 # Geochem Classifier
 
 Predicts the category of a geochemical sample from its ICP analysis
-(36 variables: 10 oxides, 25 elements and loss on ignition).
+(36 input variables: 10 oxides, 25 elements and loss on ignition; the model uses 34 of them).
 
 ## Classes
 
@@ -28,6 +28,13 @@ Sn (g/t), Sr (g/t), W (g/t), Y (g/t), Zn (g/t), PF (%)
 Column names are matched ignoring case, spaces and accents. Other columns, such as a
 sample ID, hole name or coordinates, are ignored and kept unchanged in prediction outputs.
 The list is defined in `src/config.py`.
+
+The production model does not use `Nb (g/t)` or `PF (%)` (`EXCLUDED_FEATURES` in
+`src/config.py`). Each is missing for more than 30% of samples, at very different rates per
+class, and dropping them costs nothing measurable (see [Robustesse](#robustesse)). Input
+files may still contain them: they are accepted, not reported as unexpected, and ignored.
+`predict_sample` accepts either the 36 values above or the 34 model columns.
+`python -m src.train --all-features` trains on all 36 columns.
 
 ## Installation
 
@@ -153,7 +160,22 @@ log transform handles very skewed concentrations (Ag's standard deviation is abo
 
 ## Performance
 
-Scores are not hard-coded here. Train on the real data and read `results/metrics.json`.
+Production model (extra trees, 34 columns), repeated stratified cross-validation
+(5 folds × 10 repeats, 2,279 samples), mean ± std with 95% CI (Nadeau & Bengio correction):
+
+| Metric | Score |
+|---|---|
+| Macro-F1 | **0.863 ± 0.026**, 95% CI [0.836 ; 0.891] |
+| Balanced accuracy | 0.847 ± 0.029, 95% CI [0.816 ; 0.877] |
+| ROC-AUC (one-vs-rest) | 0.983 ± 0.006, 95% CI [0.977 ; 0.989] |
+| Recall STERILE / POTENTIEL / MINERAI | 0.99 / 0.64 / 0.91 |
+
+Source: condition N-b in `experiments/robustness/results/summary.csv`. The single 80/20 split
+written to `results/metrics.json` by `src.train` gives one draw from this distribution
+(macro-F1 0.894 on the current split); use the cross-validated figure when quoting performance.
+No drillhole IDs are available, so samples from the same hole can fall in both training and
+test folds; the true score on new holes is probably lower.
+
 Earlier versions of this repository oversampled and scaled the whole dataset before
 splitting, so duplicated rows ended up in the test set and the scores they reported were
 inflated. Pay particular attention to the `POTENTIEL` recall and, if drillhole IDs are
@@ -197,6 +219,30 @@ correlation cluster.
 
 ![](experiments/ag_ablation/results/comparaison_scores.png)
 
+## Robustesse
+
+`experiments/robustness/` checks whether the model relies on two data artefacts, using the same
+cross-validation protocol as the Ag experiment:
+
+```bash
+python -m experiments.robustness.run_robustness --data "data/BDD ICP.xlsx"
+```
+
+| Check | Change in macro-F1 vs all 36 columns [95% CI] | p |
+|---|---|---|
+| Without Nb | −0.006 [−0.017 ; +0.005] | 0.26 |
+| Without columns > 30% missing (Nb, PF) | −0.002 [−0.013 ; +0.009] | 0.76 |
+| All columns + missing-value indicators | +0.007 [−0.005 ; +0.018] | 0.23 |
+| Without the 208 atypical samples (Ag = 0, very low As/Sb) | +0.002 [−0.006 ; +0.011] | 0.57 |
+| Common detection limit per element, values below set to limit/2 | −0.005 [−0.017 ; +0.007] | 0.40 |
+
+No check moves the score by 0.01 or more, so the model does not depend on these artefacts. Nb
+and PF were therefore removed from the production model. Missing values remain informative
+through S, W and Ge, which are mostly missing for STERILE samples; this is a limit, not a fix.
+Details: [`experiments/robustness/results/REPORT.md`](experiments/robustness/results/REPORT.md).
+
+![](experiments/robustness/results/synthese_ecarts.png)
+
 ## Project structure
 
 ```
@@ -214,6 +260,9 @@ src/
 └── silver_analysis.py       Ag mineralization
 experiments/ag_ablation/
 ├── run_ablation.py          Ag ablation experiment
+└── results/                 REPORT.md, scores, figures
+experiments/robustness/
+├── run_robustness.py        missing-value and batch checks
 └── results/                 REPORT.md, scores, figures
 reports/                     figures of the current model
 tests/

@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from src.config import CLASSES, FEATURE_COLUMNS
+from src.config import CLASSES, EXCLUDED_FEATURES, FEATURE_COLUMNS, MODEL_FEATURES
 from src.infer import load_model, predict_file, predict_sample
 from src.preprocess import load_encoded
 from src.train import split_indices, train
@@ -19,7 +19,8 @@ def test_train_saves_bundle_and_metrics(trained):
     saved = joblib.load(model_path)
     for key in ("pipeline", "columns", "classes", "sklearn_version", "metrics", "trained_at"):
         assert key in saved
-    assert saved["columns"] == FEATURE_COLUMNS
+    assert saved["columns"] == MODEL_FEATURES
+    assert not set(EXCLUDED_FEATURES) & set(saved["columns"])
     assert sorted(saved["classes"]) == sorted(CLASSES)
 
     metrics = json.loads((out_dir / "results" / "metrics.json").read_text(encoding="utf-8"))["metrics"]
@@ -117,14 +118,14 @@ def test_predict_file(trained, synthetic_xlsx, caplog):
 
 def test_predict_file_missing_column_is_imputed(trained, tmp_path, caplog):
     _, out_dir = trained
-    small = make_synthetic(20).drop(columns=["Type", "Nb (g/t)"])
+    small = make_synthetic(20).drop(columns=["Type", "Ge (g/t)"])
     path = tmp_path / "nouveaux.csv"
     small.to_csv(path, index=False, sep=";")
     caplog.set_level("WARNING")
     result = predict_file(path, model_path=out_dir / "models" / "geochem_pipeline.joblib")
     assert len(result) == len(small)
     assert result["prediction"].isin(CLASSES).all()
-    assert "Nb (g/t)" in caplog.text
+    assert "Ge (g/t)" in caplog.text
 
 
 def test_infer_cli(trained, synthetic_xlsx, tmp_path):
@@ -136,3 +137,19 @@ def test_infer_cli(trained, synthetic_xlsx, tmp_path):
           "--model", str(out_dir / "models" / "geochem_pipeline.joblib")])
     preds = pd.read_csv(out)
     assert {"prediction", "proba_MINERAI"} <= set(preds.columns)
+
+
+def test_excluded_columns_are_accepted_but_unused(trained, tmp_path, caplog):
+    """Nb et PF restent acceptés en entrée sans être signalés ni utilisés."""
+    _, out_dir = trained
+    model_path = out_dir / "models" / "geochem_pipeline.joblib"
+    full = make_synthetic(20).drop(columns=["Type"])
+    caplog.set_level("WARNING")
+    path = tmp_path / "complet.csv"
+    full.to_csv(path, index=False, sep=";")
+    a = predict_file(path, model_path=model_path)
+    assert "Nb (g/t)" not in caplog.text and "PF (%)" not in caplog.text
+    path2 = tmp_path / "sans_exclues.csv"
+    full.drop(columns=EXCLUDED_FEATURES).to_csv(path2, index=False, sep=";")
+    b = predict_file(path2, model_path=model_path)
+    assert (a["prediction"].to_numpy() == b["prediction"].to_numpy()).all()

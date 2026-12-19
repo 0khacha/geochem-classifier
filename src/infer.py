@@ -26,7 +26,7 @@ import joblib
 import pandas as pd
 import sklearn
 
-from src.config import CLASSES, DEFAULT_MODEL_PATH
+from src.config import CLASSES, DEFAULT_MODEL_PATH, FEATURE_COLUMNS
 from src.preprocess import clean_features, read_table
 
 logger = logging.getLogger(__name__)
@@ -88,11 +88,17 @@ def sample_to_frame(sample, columns: Sequence[str]) -> pd.DataFrame:
         raise TypeError("sample doit être un dict {colonne: valeur} ou une liste de valeurs")
     elif isinstance(sample, Sequence) or hasattr(sample, "__len__"):
         values = list(sample)
-        if len(values) != len(columns):
+        # Liste complète au format d'entrée (36 valeurs) ou liste des seules colonnes du modèle
+        if len(values) == len(FEATURE_COLUMNS):
+            names = FEATURE_COLUMNS
+        elif len(values) == len(columns):
+            names = columns
+        else:
             raise ValueError(
-                f"{len(values)} valeurs fournies, {len(columns)} attendues dans l'ordre : {columns}"
+                f"{len(values)} valeurs fournies ; attendu {len(FEATURE_COLUMNS)} (ordre : {FEATURE_COLUMNS}) "
+                f"ou {len(columns)} (colonnes du modèle : {columns})"
             )
-        raw = pd.DataFrame([values], columns=columns, dtype=object)
+        raw = pd.DataFrame([values], columns=names, dtype=object)
     else:
         raise TypeError("sample doit être un dict {colonne: valeur} ou une liste de valeurs")
     return raw

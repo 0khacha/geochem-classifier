@@ -185,9 +185,12 @@ def clean_features(
     missing = [c for c in columns if c not in mapping]
     used = set(mapping.values())
     target_keys = {_column_key(TARGET_COL)}
+    # Les colonnes du format d'entrée (36 variables) non utilisées par le modèle
+    # sont ignorées sans être signalées comme inattendues.
+    known_keys = target_keys | {_column_key(c) for c in FEATURE_COLUMNS}
     unexpected = [
         str(c) for c in df.columns
-        if c not in used and _column_key(c) not in target_keys
+        if c not in used and _column_key(c) not in known_keys
     ]
 
     data = {}
