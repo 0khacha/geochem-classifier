@@ -69,3 +69,9 @@ config.json
 # Temporary files
 *.tmp
 *.temp
+
+# Modèles entraînés et sorties générées (jamais versionnés)
+models/*.joblib
+results/
+*.pkl
+.pytest_cache/

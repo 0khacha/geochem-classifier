@@ -1,0 +1,3 @@
+# Dépendances optionnelles pour l'interface web (app.py)
+-r requirements.txt
+streamlit>=1.40
