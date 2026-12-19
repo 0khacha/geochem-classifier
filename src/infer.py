@@ -27,7 +27,7 @@ import pandas as pd
 import sklearn
 
 from src.config import CLASSES, DEFAULT_MODEL_PATH, FEATURE_COLUMNS
-from src.preprocess import clean_features, read_table
+from src.preprocess import clean_features, match_columns, read_table
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +104,19 @@ def sample_to_frame(sample, columns: Sequence[str]) -> pd.DataFrame:
     return raw
 
 
+def log_ignored_inputs(df: pd.DataFrame, columns: Sequence[str]) -> list[str]:
+    """Signaler (niveau info) les colonnes d'entrée connues que le modèle n'utilise pas.
+
+    Cas de Nb et PF (``config.EXCLUDED_FEATURES``) : présents dans le format
+    d'entrée, exclus du modèle de production.
+    """
+    present = match_columns(df, FEATURE_COLUMNS)
+    ignored = [c for c in FEATURE_COLUMNS if c in present and c not in set(columns)]
+    if ignored:
+        logger.info("Colonnes présentes mais non utilisées par le modèle (ignorées) : %s", ignored)
+    return ignored
+
+
 def predict_sample(sample, model_path: str | Path = DEFAULT_MODEL_PATH, bundle: dict | None = None) -> dict:
     """Prédire la catégorie d'un échantillon.
 
@@ -122,6 +135,7 @@ def predict_sample(sample, model_path: str | Path = DEFAULT_MODEL_PATH, bundle: 
     bundle = bundle or load_model(model_path)
     columns = bundle["columns"]
     raw = sample_to_frame(sample, columns)
+    log_ignored_inputs(raw, columns)
     X, missing, unexpected = clean_features(raw, columns)
     if missing:
         logger.warning("Colonnes absentes (imputées par la médiane) : %s", missing)
@@ -143,6 +157,7 @@ def predict_sample(sample, model_path: str | Path = DEFAULT_MODEL_PATH, bundle: 
 def predict_dataframe(df: pd.DataFrame, bundle: dict) -> tuple[pd.DataFrame, list[str], list[str]]:
     """Prédire un DataFrame brut ; retourne (résultat, manquantes, inattendues)."""
     columns = bundle["columns"]
+    log_ignored_inputs(df, columns)
     X, missing, unexpected = clean_features(df, columns)
     if missing:
         logger.warning("Colonnes absentes du fichier (imputées par la médiane) : %s", missing)

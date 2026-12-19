@@ -144,12 +144,17 @@ def test_excluded_columns_are_accepted_but_unused(trained, tmp_path, caplog):
     _, out_dir = trained
     model_path = out_dir / "models" / "geochem_pipeline.joblib"
     full = make_synthetic(20).drop(columns=["Type"])
-    caplog.set_level("WARNING")
+    caplog.set_level("INFO", logger="src.infer")
     path = tmp_path / "complet.csv"
     full.to_csv(path, index=False, sep=";")
     a = predict_file(path, model_path=model_path)
-    assert "Nb (g/t)" not in caplog.text and "PF (%)" not in caplog.text
+    warnings_text = " ".join(r.getMessage() for r in caplog.records if r.levelname == "WARNING")
+    assert "Nb (g/t)" not in warnings_text and "PF (%)" not in warnings_text
+    infos = " ".join(r.getMessage() for r in caplog.records if r.levelname == "INFO")
+    assert "Nb (g/t)" in infos and "PF (%)" in infos
+    caplog.clear()
     path2 = tmp_path / "sans_exclues.csv"
     full.drop(columns=EXCLUDED_FEATURES).to_csv(path2, index=False, sep=";")
     b = predict_file(path2, model_path=model_path)
+    assert "non utilisées" not in caplog.text
     assert (a["prediction"].to_numpy() == b["prediction"].to_numpy()).all()

@@ -5,7 +5,7 @@ Conditions (mêmes plis pour toutes, comparaison appariée) :
     A1  sans Ag
     A2  sans Ag ni l'élément le plus corrélé à Ag (Spearman sur log)
     A3  sans Ag ni son groupe de corrélation (classification hiérarchique)
-    A4  oxydes majeurs + PF uniquement
+    A4  oxydes majeurs uniquement (+ PF si PF fait partie des variables)
     A5  Ag seul
 
 Évaluation : validation croisée stratifiée répétée 5 plis x 10 répétitions,
@@ -14,6 +14,9 @@ test t corrigé de Nadeau & Bengio et test de Wilcoxon contre A0.
 
 Le pipeline de production n'est pas modifié : ``load_dataset``,
 ``build_pipeline`` et ``compare_models`` sont réutilisés depuis ``src``.
+
+Variables : celles du modèle de production (``config.MODEL_FEATURES``, sans
+``config.EXCLUDED_FEATURES``) ; ``--all-features`` utilise les 36 colonnes.
 
 Usage :
     python -m experiments.ag_ablation.run_ablation --data "data/BDD ICP.xlsx"
@@ -48,7 +51,15 @@ from sklearn.metrics import (
 )
 from sklearn.model_selection import KFold, RepeatedStratifiedKFold
 
-from src.config import CLASSES, DEFAULT_DATA_PATH, FEATURE_COLUMNS, OXIDE_COLUMNS, RANDOM_STATE
+from src.config import (
+    CLASSES,
+    DEFAULT_DATA_PATH,
+    EXCLUDED_FEATURES,
+    FEATURE_COLUMNS,
+    MODEL_FEATURES,
+    OXIDE_COLUMNS,
+    RANDOM_STATE,
+)
 from src.plotting import (
     A4_WIDTH,
     CLASS_COLORS,
@@ -178,7 +189,8 @@ def define_conditions(X: pd.DataFrame, corr: pd.DataFrame):
         "A2": (f"Sans Ag ni {short(partner)}", [c for c in all_cols if c not in (AG, partner)]),
         "A3": ("Sans Ag ni son groupe (" + ", ".join(short(c) for c in cluster if c != AG) + ")",
                [c for c in all_cols if c not in cluster]),
-        "A4": ("Majeurs + PF", [c for c in OXIDE_COLUMNS + ["PF (%)"] if c in all_cols]),
+        "A4": ("Majeurs + PF" if "PF (%)" in all_cols else "Majeurs seuls",
+               [c for c in OXIDE_COLUMNS + ["PF (%)"] if c in all_cols]),
         "A5": ("Ag seul", [AG]),
     }
     info = {"partner": partner, "partner_rho": float(rho_ag[partner]), "cluster": cluster,
@@ -548,6 +560,8 @@ def main(argv=None):
     parser.add_argument("--perm-repeats", type=int, default=3, help="Répétitions de permutation par pli")
     parser.add_argument("--seed", type=int, default=RANDOM_STATE)
     parser.add_argument("--n-jobs", type=int, default=-1)
+    parser.add_argument("--all-features", action="store_true",
+                        help="Utiliser les 36 colonnes au lieu des variables du modèle de production")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -557,6 +571,10 @@ def main(argv=None):
     out.mkdir(parents=True, exist_ok=True)
 
     X, y = load_dataset(args.data)
+    # Même jeu de variables que le modèle de production (sauf --all-features)
+    excluded = [] if args.all_features else [c for c in EXCLUDED_FEATURES if c in X.columns]
+    X = X[[c for c in X.columns if c not in excluded]]
+    logger.info("Variables : %d (exclues : %s)", X.shape[1], excluded or "aucune")
     class_counts = y.value_counts().reindex(CLASSES).to_dict()
 
     # 1. Modèle : celui que choisirait le pipeline de production
@@ -666,6 +684,8 @@ def main(argv=None):
         "ag_regression": {"r2": reg["r2"], "rmse": reg["rmse"], "r2_folds": reg["r2_folds"]},
         "partial_dependence": pd_results, "extra_tests": extra_tests,
         "missing_by_class": missing_by_class,
+        "n_features": X.shape[1],
+        "excluded_features": excluded,
         "n_suspicious": int(mask.sum()), "suspicious_by_class": y[mask].value_counts().to_dict(),
         "runtime_s": time.time() - t0,
     }
@@ -720,12 +740,18 @@ def write_report(out, X, y, conditions, summary, shift, reg, meta, sens):
     L = []
     w = L.append
     w("# Ablation de l'argent : qu'apprend le classifieur sans Ag ?\n")
+    w(f"**Jeu de variables : {meta['n_features']} colonnes"
+      + (f", celles du modèle de production ({', '.join(meta['excluded_features'])} exclus, voir "
+         "`experiments/robustness/results/REPORT.md`).**\n" if meta["excluded_features"] else
+         ", toutes les variables d'entrée (`--all-features`).**\n"))
     w(f"*Résultats produits par `python -m experiments.ag_ablation.run_ablation` "
       f"(graine {meta['seed']}, durée {meta['runtime_s'] / 60:.1f} min). Toutes les valeurs ci-dessous "
       f"sont relues depuis `summary.csv` et `metadata.json`.*\n")
 
     w("## 1. Objectif et hypothèses\n")
-    w("Le modèle de production atteint un macro-F1 d'environ 0,88 sur le jeu de test, et Ag figure parmi "
+    a0 = summary.set_index("condition").loc["A0"]
+    w(f"Le modèle de production atteint un macro-F1 de {a0['f1_macro_mean']:.3f} en validation croisée répétée "
+      f"(IC 95 % [{a0['f1_macro_ci95_low']:.3f} ; {a0['f1_macro_ci95_high']:.3f}]), et Ag figure parmi "
       "les variables les plus importantes. L'objectif est de mesurer ce que le modèle apprend sans Ag : "
       "(Q1) la perte de performance, en particulier pour POTENTIEL ; (Q2) les éléments qui prennent le "
       "relais ; (Q3) l'existence d'un signal discriminant indépendant de Ag.\n")
@@ -739,7 +765,11 @@ def write_report(out, X, y, conditions, summary, shift, reg, meta, sens):
     w(f"- {n} échantillons après nettoyage : STERILE {counts['STERILE']} ({counts['STERILE'] / n:.1%}), "
       f"POTENTIEL {counts['POTENTIEL']} ({counts['POTENTIEL'] / n:.1%}), "
       f"MINERAI {counts['MINERAI']} ({counts['MINERAI'] / n:.1%}).")
-    w(f"- {X.shape[1]} variables : 10 oxydes majeurs, 25 éléments traces, perte au feu (PF).")
+    n_ox = sum(c in X.columns for c in OXIDE_COLUMNS)
+    n_el = sum(c in X.columns for c in FEATURE_COLUMNS) - n_ox - int("PF (%)" in X.columns)
+    w(f"- {X.shape[1]} variables : {n_ox} oxydes majeurs, {n_el} éléments traces"
+      + (", perte au feu (PF)." if "PF (%)" in X.columns else ".")
+      + (f" Colonnes d'entrée non utilisées : {', '.join(meta['excluded_features'])}." if meta["excluded_features"] else ""))
     w("- Nettoyage (`src.preprocess.load_dataset`, identique à la production) : virgule décimale, "
       "`<x` -> x/2, `>x` -> x, valeur négative -> |x|/2 (sauf PF), valeur vide ou illisible -> manquante, "
       "libellés normalisés, doublons exacts retirés. Les valeurs manquantes sont imputées par la médiane "
@@ -945,8 +975,8 @@ def write_report(out, X, y, conditions, summary, shift, reg, meta, sens):
     w("3. Vérifier auprès du laboratoire l'origine des valeurs nulles de Ag et des valeurs très basses de As et Sb.")
     w("4. Ablation par groupe de variables (majeurs, cortège Pb-Zn, cortège Bi-Se-Sn) et rapports d'éléments.")
     w("5. Réoptimiser les hyperparamètres par condition (validation croisée imbriquée).")
-    w("6. Tester l'effet des valeurs manquantes informatives (Nb) : indicateurs de valeur manquante explicites, "
-      "ou retrait de Nb (`--drop-cols`).")
+    w("6. Valeurs manquantes informatives : Nb et PF sont déjà exclus (contrôles de robustesse) ; S, W et Ge "
+      "restent plus souvent manquants chez les STERILE, à surveiller.")
     (out / "REPORT.md").write_text("\n".join(L) + "\n", encoding="utf-8")
 
 

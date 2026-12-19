@@ -30,8 +30,10 @@ sample ID, hole name or coordinates, are ignored and kept unchanged in predictio
 The list is defined in `src/config.py`.
 
 The production model does not use `Nb (g/t)` or `PF (%)` (`EXCLUDED_FEATURES` in
-`src/config.py`). Each is missing for more than 30% of samples, at very different rates per
-class, and dropping them costs nothing measurable (see [Robustesse](#robustesse)). Input
+`src/config.py`) because their missing values are unevenly distributed across classes: Nb is
+missing for 80% of STERILE samples but only 25% of POTENTIEL and 52% of MINERAI, and PF for 37% of
+STERILE samples but almost no MINERAI, so a model can learn whether a column was measured rather
+than what the rock contains. Dropping them costs nothing measurable (see [Robustesse](#robustesse)). Input
 files may still contain them: they are accepted, not reported as unexpected, and ignored.
 `predict_sample` accepts either the 36 values above or the 34 model columns.
 `python -m src.train --all-features` trains on all 36 columns.
@@ -202,9 +204,10 @@ Also in `reports/`: `distribution_echantillons.PNG` (class counts) and `heatmap_
 
 ## Ag ablation experiment
 
-`experiments/ag_ablation/` measures what the model learns without silver. It compares six feature
-sets (all variables, without Ag, without Ag and its most correlated element, without Ag's
-correlation cluster, major oxides only, Ag only) on the same 5-fold × 10-repeat cross-validation
+`experiments/ag_ablation/` measures what the model learns without silver. Starting from the
+production feature set (34 columns), it compares six feature sets (all of them, without Ag,
+without Ag and its most correlated element, without Ag's correlation cluster, major oxides only,
+Ag only) on the same 5-fold × 10-repeat cross-validation
 folds, with corrected paired t-tests. Run it with:
 
 ```bash
@@ -213,7 +216,8 @@ python -m experiments.ag_ablation.run_ablation --data "data/BDD ICP.xlsx"
 
 The methods, results, discussion and limits are in
 [`experiments/ag_ablation/results/REPORT.md`](experiments/ag_ablation/results/REPORT.md). In short:
-removing Ag costs a small but significant amount of macro-F1, mostly through MINERAI recall.
+removing Ag costs a small but significant amount of macro-F1 (0.863 → 0.844, p = 0.02), mostly
+through MINERAI recall (0.91 → 0.87). Its role is spread over Hg, Sb, Bi and Pb, none significant on its own.
 POTENTIEL recall does not change. Most of the signal remains without Ag and even without its whole
 correlation cluster.
 
@@ -227,6 +231,9 @@ cross-validation protocol as the Ag experiment:
 ```bash
 python -m experiments.robustness.run_robustness --data "data/BDD ICP.xlsx"
 ```
+
+The reference for these checks is the model on all 36 columns (macro-F1 0.865); the production
+model is the second row (0.863).
 
 | Check | Change in macro-F1 vs all 36 columns [95% CI] | p |
 |---|---|---|
