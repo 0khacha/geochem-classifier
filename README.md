@@ -113,6 +113,7 @@ python -m src.analyze_ag --with-lasso     # what explains Ag: correlations, hold
 python -m src.geochemical_analysis        # differences between classes, hold-out importance
 python -m src.silver_analysis             # Ag associations, ratios, typology, hold-out models
 python -m src.preprocess                  # cleaning report: class counts, missing values
+python -m src.make_figures --data "data/BDD ICP.xlsx"   # retrain and rebuild every figure in reports/
 ```
 
 `analyze_thresholds` needs a trained model. It varies one element's raw value over its P1 to P99
@@ -158,6 +159,44 @@ splitting, so duplicated rows ended up in the test set and the scores they repor
 inflated. Pay particular attention to the `POTENTIEL` recall and, if drillhole IDs are
 available, to the scores obtained with `--group-col`.
 
+## Figures
+
+Every figure in `reports/` is rebuilt by `python -m src.make_figures --data "data/BDD ICP.xlsx"`.
+That command retrains the model with `src.train` and evaluates it on the hold-out set. Each figure
+shows its values. Classes always use the same colours: STERILE grey, POTENTIEL orange, MINERAI red.
+
+| Figure | Shows |
+|---|---|
+| ![](reports/Figure_1.png) | Overview: class counts, permutation importance, correlation with the class, Ag per class, Ag vs its most correlated element, correlation matrix. |
+| ![](reports/matrice_confusion.png) | Hold-out confusion matrix, with the count and row percentage in each cell. |
+| ![](reports/metriques_par_classe.png) | Precision, recall and F1 per class on the hold-out set. POTENTIEL is the weakest class. |
+| ![](reports/importance_des_features.PNG) | Permutation importance on the hold-out set, top 15, mean ± std. |
+| ![](reports/boxplots_elements_cles.png) | Per-class distributions of Ag, Pb, Zn, Cu, As, Sb and S (log scale), with the median written on each box. |
+| ![](reports/heatmap_spearman_clusterisee.png) | Spearman correlations between all variables, ordered by hierarchical clustering (only \|ρ\| ≥ 0.30 written). |
+| ![](reports/Figure_argent.png) | Ag: distribution, associated elements, per-class grades, scatter plots, concentration curve. |
+
+Also in `reports/`: `distribution_echantillons.PNG` (class counts) and `heatmap_corr.PNG`
+(correlations of the most important variables with the class).
+
+## Ag ablation experiment
+
+`experiments/ag_ablation/` measures what the model learns without silver. It compares six feature
+sets (all variables, without Ag, without Ag and its most correlated element, without Ag's
+correlation cluster, major oxides only, Ag only) on the same 5-fold × 10-repeat cross-validation
+folds, with corrected paired t-tests. Run it with:
+
+```bash
+python -m experiments.ag_ablation.run_ablation --data "data/BDD ICP.xlsx"
+```
+
+The methods, results, discussion and limits are in
+[`experiments/ag_ablation/results/REPORT.md`](experiments/ag_ablation/results/REPORT.md). In short:
+removing Ag costs a small but significant amount of macro-F1, mostly through MINERAI recall.
+POTENTIEL recall does not change. Most of the signal remains without Ag and even without its whole
+correlation cluster.
+
+![](experiments/ag_ablation/results/comparaison_scores.png)
+
 ## Project structure
 
 ```
@@ -167,10 +206,16 @@ src/
 ├── preprocess.py            parse_value, normalize_label, load_dataset
 ├── train.py                 leak-free training and evaluation
 ├── infer.py                 predict_sample, predict_file, CLI
+├── make_figures.py          rebuilds every figure in reports/
+├── plotting.py              shared plotting helpers (class colours, values on figures)
 ├── analyze_thresholds.py    partial dependence / ICE per element
 ├── analyze_ag.py            Ag relations
 ├── geochemical_analysis.py  class differences
 └── silver_analysis.py       Ag mineralization
+experiments/ag_ablation/
+├── run_ablation.py          Ag ablation experiment
+└── results/                 REPORT.md, scores, figures
+reports/                     figures of the current model
 tests/
 ├── make_synthetic.py        synthetic data generator
 └── test_*.py                pytest suite
