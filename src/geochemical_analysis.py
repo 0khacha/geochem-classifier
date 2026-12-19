@@ -1,399 +1,198 @@
-# geochemical_analysis.py
-import pandas as pd
-import numpy as np
-import matplotlib.pyplot as plt
-import seaborn as sns
-from sklearn.ensemble import RandomForestClassifier
-from sklearn.preprocessing import StandardScaler
-from sklearn.model_selection import train_test_split
-from scipy import stats
-import warnings
-warnings.filterwarnings('ignore')
+"""Analyse géochimique générale : différences entre STERILE, POTENTIEL et MINERAI.
+
+- Statistiques par Type (médianes) et test de Kruskal-Wallis par variable
+  (non paramétrique, adapté aux teneurs très asymétriques)
+- Corrélation de Spearman de chaque variable avec le Type ordonné
+  (STERILE < POTENTIEL < MINERAI) et matrice de corrélation
+- Importance des variables : RandomForest entraîné sur un jeu
+  d'entraînement, importance par permutation mesurée sur un jeu de test
+- Figures et rapport dans results/geochemical/
+
+Les statistiques et corrélations sont DESCRIPTIVES (calculées sur tout le
+jeu de données). Seule l'importance des variables est évaluée sur hold-out.
+
+Usage :
+    python -m src.geochemical_analysis --data dataset/raw/BDD_ICP.xlsx
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+from pathlib import Path
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+import seaborn as sns  # noqa: E402
+from scipy import stats  # noqa: E402
+from sklearn.inspection import permutation_importance  # noqa: E402
+from sklearn.metrics import f1_score  # noqa: E402
+
+from src.config import CLASSES, DEFAULT_DATA_PATH, FEATURE_COLUMNS, RANDOM_STATE, RESULTS_DIR, TARGET_COL  # noqa: E402
+from src.preprocess import load_encoded  # noqa: E402
+from src.train import build_pipeline, split_indices  # noqa: E402
+
+logger = logging.getLogger(__name__)
+
+TYPE_ORDER = {cls: i for i, cls in enumerate(CLASSES)}  # STERILE=0, POTENTIEL=1, MINERAI=2
+TYPE_COLORS = {"STERILE": "#4C72B0", "POTENTIEL": "#DD8452", "MINERAI": "#C44E52"}
+
 
 class GeochemicalAnalyzer:
-    def __init__(self, file_path="dataset/raw/BDD_ICP.xlsx"):
-        """
-        Initialiser l'analyseur géochimique
-        """
-        self.df = None
-        self.df_clean = None
-        self.load_and_prepare_data(file_path)
-        
-    def load_and_prepare_data(self, file_path):
-        """
-        Charger et nettoyer les données
-        """
-        # Charger le fichier Excel
-        self.df = pd.read_excel(file_path)
-        
-        # Remplacer les virgules par des points
-        self.df = self.df.applymap(lambda x: str(x).replace(",", ".") if isinstance(x, str) else x)
-        
-        # Fonction pour gérer "<value"
-        def convert_threshold(value):
-            if isinstance(value, str) and value.startswith("<"):
-                try:
-                    return float(value[1:]) / 2
-                except:
-                    return 0
-            try:
-                return float(value)
-            except:
-                return 0
-        
-        # Conversion des colonnes numériques
-        for col in self.df.columns:
-            if col != "Type":
-                self.df[col] = self.df[col].apply(convert_threshold)
-                self.df[col] = pd.to_numeric(self.df[col], errors="coerce").fillna(0)
-        
-        # Encodage de la colonne "Type"
-        type_mapping = {"Sterile": 0, "Potentiel": 1, "Minerai": 2}
-        self.df["Type"] = self.df["Type"].map(type_mapping)
-        
-        # Créer version avec noms lisibles pour les graphiques
-        self.df_clean = self.df.copy()
-        inv_mapping = {0: "Sterile", 1: "Potentiel", 2: "Minerai"}
-        self.df_clean["Type_Name"] = self.df_clean["Type"].map(inv_mapping)
-        
-        print(f"✅ Données chargées: {self.df.shape}")
-        print(f"📊 Distribution des types: \n{self.df_clean['Type_Name'].value_counts()}")
-    
-    def statistical_analysis(self):
-        """
-        Analyse statistique des différences entre types
-        """
-        print("\n" + "="*60)
-        print("ANALYSE STATISTIQUE PAR TYPE")
-        print("="*60)
-        
-        # Statistiques descriptives par type
-        numeric_cols = self.df.select_dtypes(include=[np.number]).columns.drop(['Type'])
-        
-        stats_by_type = {}
-        for type_name in ["Sterile", "Potentiel", "Minerai"]:
-            type_code = {"Sterile": 0, "Potentiel": 1, "Minerai": 2}[type_name]
-            subset = self.df[self.df["Type"] == type_code]
-            stats_by_type[type_name] = subset[numeric_cols].describe()
-        
-        # Test ANOVA pour chaque élément
-        print("\n🔬 Tests ANOVA (p-values < 0.05 = différences significatives):")
-        print("-" * 70)
-        
-        significant_elements = []
-        anova_results = []
-        
-        for col in numeric_cols:
-            sterile_vals = self.df[self.df["Type"] == 0][col]
-            potentiel_vals = self.df[self.df["Type"] == 1][col]
-            minerai_vals = self.df[self.df["Type"] == 2][col]
-            
-            # Test ANOVA
-            f_stat, p_value = stats.f_oneway(sterile_vals, potentiel_vals, minerai_vals)
-            
-            significance = "***" if p_value < 0.001 else "**" if p_value < 0.01 else "*" if p_value < 0.05 else ""
-            
-            anova_results.append({
-                'Element': col,
-                'F_statistic': f_stat,
-                'p_value': p_value,
-                'Significance': significance
-            })
-            
-            if p_value < 0.05:
-                significant_elements.append(col)
-                print(f"{col:15s}: p={p_value:.4f} {significance}")
-        
-        print(f"\n✅ {len(significant_elements)} éléments montrent des différences significatives")
-        
-        return stats_by_type, anova_results, significant_elements
-    
-    def feature_importance_analysis(self):
-        """
-        Analyse d'importance des features avec Random Forest
-        """
-        print("\n" + "="*60)
-        print("IMPORTANCE DES FEATURES (Random Forest)")
-        print("="*60)
-        
-        X = self.df.drop(["Type"], axis=1)
-        y = self.df["Type"]
-        
-        # Entraîner Random Forest
-        rf = RandomForestClassifier(n_estimators=200, random_state=42, class_weight="balanced")
-        rf.fit(X, y)
-        
-        # Récupérer l'importance des features
-        importance_df = pd.DataFrame({
-            'Element': X.columns,
-            'Importance': rf.feature_importances_
-        }).sort_values('Importance', ascending=False)
-        
-        print("Top 15 éléments les plus importants:")
-        print("-" * 40)
-        for idx, row in importance_df.head(15).iterrows():
-            print(f"{row['Element']:15s}: {row['Importance']:.4f}")
-        
-        return importance_df
-    
-    def correlation_analysis(self):
-        """
-        Analyse des corrélations
-        """
-        print("\n" + "="*60)
-        print("ANALYSE DES CORRÉLATIONS")
-        print("="*60)
-        
-        # Matrice de corrélation
-        numeric_cols = self.df.select_dtypes(include=[np.number]).columns
-        corr_matrix = self.df[numeric_cols].corr()
-        
-        # Corrélations avec le Type
-        type_correlations = corr_matrix['Type'].drop('Type').sort_values(key=abs, ascending=False)
-        
-        print("Corrélations les plus fortes avec le Type:")
-        print("-" * 45)
-        for element, corr in type_correlations.head(15).items():
-            direction = "↑" if corr > 0 else "↓"
-            print(f"{element:15s}: {corr:6.3f} {direction}")
-        
-        return corr_matrix, type_correlations
-    
-    def create_visualizations(self, stats_by_type, importance_df, type_correlations):
-        """
-        Créer les visualisations
-        """
-        print("\nCréation des visualisations...")
-        
-        # Configuration des graphiques
-        plt.style.use('default')
-        colors = ['#FF6B6B', "#10C662", '#45B7D1']
-        
-        # Figure 1: Distribution des types
-        fig = plt.figure(figsize=(20, 15))
-        
-        # Subplot 1: Distribution des types
-        ax1 = plt.subplot(2, 3, 1)
-        type_counts = self.df_clean['Type_Name'].value_counts()
-        bars = ax1.bar(type_counts.index, type_counts.values, color=colors)
-        ax1.set_title('Distribution des Types de Roches', fontsize=14, fontweight='bold')
-        ax1.set_ylabel('Nombre d\'échantillons')
-        
-        # Ajouter les valeurs sur les barres
-        for bar, value in zip(bars, type_counts.values):
-            ax1.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.5, 
-                    str(value), ha='center', va='bottom', fontweight='bold')
-        
-        # Subplot 2: Top 10 Feature Importance
-        ax2 = plt.subplot(2, 3, 2)
-        top_features = importance_df.head(10)
-        bars = ax2.barh(range(len(top_features)), top_features['Importance'], color='skyblue')
-        ax2.set_yticks(range(len(top_features)))
-        ax2.set_yticklabels(top_features['Element'])
-        ax2.set_title('Top 10 - Importance des Features', fontsize=14, fontweight='bold')
-        ax2.set_xlabel('Importance')
-        ax2.invert_yaxis()
-        
-        # Subplot 3: Corrélations avec Type
-        ax3 = plt.subplot(2, 3, 3)
-        top_corr = type_correlations.head(10)
-        colors_corr = ['red' if x < 0 else 'green' for x in top_corr.values]
-        bars = ax3.barh(range(len(top_corr)), top_corr.values, color=colors_corr, alpha=0.7)
-        ax3.set_yticks(range(len(top_corr)))
-        ax3.set_yticklabels(top_corr.index)
-        ax3.set_title('Top 10 - Corrélations avec Type', fontsize=14, fontweight='bold')
-        ax3.set_xlabel('Corrélation')
-        ax3.axvline(x=0, color='black', linestyle='--', alpha=0.5)
-        ax3.invert_yaxis()
-        
-        # Subplot 4: Boxplot des éléments les plus importants
-        ax4 = plt.subplot(2, 3, 4)
-        top_element = importance_df.iloc[0]['Element']
-        self.df_clean.boxplot(column=top_element, by='Type_Name', ax=ax4)
-        ax4.set_title(f'Distribution de {top_element} par Type')
-        ax4.set_xlabel('Type')
-        ax4.set_ylabel(top_element)
-        plt.suptitle('')  # Supprimer le titre automatique
-        
-        # Subplot 5: Scatter plot 2D des 2 éléments les plus importants
-        ax5 = plt.subplot(2, 3, 5)
-        elem1 = importance_df.iloc[0]['Element']
-        elem2 = importance_df.iloc[1]['Element']
-        
-        for i, (type_name, color) in enumerate(zip(['Sterile', 'Potentiel', 'Minerai'], colors)):
-            mask = self.df_clean['Type_Name'] == type_name
-            ax5.scatter(self.df_clean[mask][elem1], self.df_clean[mask][elem2], 
-                       c=color, label=type_name, alpha=0.7, s=50)
-        
-        ax5.set_xlabel(elem1)
-        ax5.set_ylabel(elem2)
-        ax5.set_title(f'{elem1} vs {elem2}')
-        ax5.legend()
-        ax5.grid(True, alpha=0.3)
-        
-        # Subplot 6: Heatmap des corrélations (éléments les plus importants)
-        ax6 = plt.subplot(2, 3, 6)
-        top_elements = importance_df.head(8)['Element'].tolist() + ['Type']
-        corr_subset = self.df[top_elements].corr()
-        
-        im = ax6.imshow(corr_subset.values, cmap='RdBu_r', vmin=-1, vmax=1)
-        ax6.set_xticks(range(len(top_elements)))
-        ax6.set_yticks(range(len(top_elements)))
-        ax6.set_xticklabels(top_elements, rotation=45, ha='right')
-        ax6.set_yticklabels(top_elements)
-        ax6.set_title('Matrice de Corrélation\n(Top Features)')
-        
-        # Ajouter les valeurs de corrélation
-        for i in range(len(top_elements)):
-            for j in range(len(top_elements)):
-                text = ax6.text(j, i, f'{corr_subset.values[i, j]:.2f}',
-                               ha="center", va="center", color="white", fontsize=8)
-        
-        plt.colorbar(im, ax=ax6, shrink=0.8)
-        
-        plt.tight_layout()
-        plt.show()
-        
-        # Figure 2: Comparaisons détaillées des top 6 éléments
-        fig2, axes = plt.subplots(2, 3, figsize=(18, 12))
-        axes = axes.flatten()
-        
-        top_6_elements = importance_df.head(6)['Element'].tolist()
-        
-        for i, element in enumerate(top_6_elements):
-            ax = axes[i]
-            
-            # Boxplot
-            data_by_type = [self.df_clean[self.df_clean['Type_Name'] == t][element] 
-                           for t in ['Sterile', 'Potentiel', 'Minerai']]
-            
-            bp = ax.boxplot(data_by_type, labels=['Sterile', 'Potentiel', 'Minerai'],
-                           patch_artist=True)
-            
-            # Colorer les boxplots
-            for patch, color in zip(bp['boxes'], colors):
-                patch.set_facecolor(color)
-                patch.set_alpha(0.7)
-            
-            ax.set_title(f'{element}', fontweight='bold')
-            ax.grid(True, alpha=0.3)
-            
-            # Ajouter les moyennes
-            for j, type_name in enumerate(['Sterile', 'Potentiel', 'Minerai']):
-                mean_val = self.df_clean[self.df_clean['Type_Name'] == type_name][element].mean()
-                ax.scatter(j+1, mean_val, color='red', s=50, marker='D', zorder=10)
-        
-        plt.suptitle('Distribution des 6 Éléments les Plus Discriminants', fontsize=16, fontweight='bold')
-        plt.tight_layout()
-        plt.show()
-    
-    def generate_summary_report(self, stats_by_type, importance_df, type_correlations, significant_elements):
-        """
-        Générer un rapport de synthèse
-        """
-        print("\n" + "="*80)
-        print("📋 RAPPORT DE SYNTHÈSE - RELATIONS GÉOCHIMIQUES")
-        print("="*80)
-        
-        print(f"\n🎯 ÉLÉMENTS DISCRIMINANTS CLÉS:")
-        print("-" * 40)
-        
-        # Top 5 par importance
-        top_5_importance = importance_df.head(5)
-        print("\n1️⃣ Top 5 par importance (Random Forest):")
-        for idx, row in top_5_importance.iterrows():
-            print(f"   • {row['Element']:15s}: {row['Importance']:.4f}")
-        
-        # Top 5 par corrélation
-        top_5_corr = type_correlations.head(5)
-        print("\n2️⃣ Top 5 par corrélation avec le type:")
-        for element, corr in top_5_corr.items():
-            trend = "favorise Minerai" if corr > 0 else "favorise Sterile"
-            print(f"   • {element:15s}: {corr:6.3f} ({trend})")
-        
-        print(f"\n🧪 ANALYSE STATISTIQUE:")
-        print("-" * 40)
-        print(f"   • {len(significant_elements)} éléments montrent des différences significatives (ANOVA p<0.05)")
-        print(f"   • Éléments les plus discriminants: {', '.join(significant_elements[:5])}")
-        
-        print(f"\n💎 CARACTÉRISTIQUES PAR TYPE:")
-        print("-" * 40)
-        
-        # Analyser les tendances pour chaque type
-        for type_name in ["Sterile", "Potentiel", "Minerai"]:
-            type_code = {"Sterile": 0, "Potentiel": 1, "Minerai": 2}[type_name]
-            subset = self.df[self.df["Type"] == type_code]
-            
-            print(f"\n{type_name.upper()}:")
-            
-            # Éléments enrichis (> moyenne générale)
-            enriched = []
-            depleted = []
-            
-            for element in importance_df.head(10)['Element']:
-                if element in self.df.columns:
-                    type_mean = subset[element].mean()
-                    global_mean = self.df[element].mean()
-                    
-                    if type_mean > global_mean * 1.2:  # 20% au-dessus de la moyenne
-                        enriched.append(f"{element} ({type_mean/global_mean:.1f}x)")
-                    elif type_mean < global_mean * 0.8:  # 20% en-dessous de la moyenne
-                        depleted.append(f"{element} ({type_mean/global_mean:.1f}x)")
-            
-            if enriched:
-                print(f"   ↗️  Enrichi en: {', '.join(enriched[:3])}")
-            if depleted:
-                print(f"   ↘️  Appauvri en: {', '.join(depleted[:3])}")
-        
-        print(f"\n🔬 RECOMMANDATIONS ANALYTIQUES:")
-        print("-" * 40)
-        print(f"   • Éléments prioritaires à analyser: {', '.join(importance_df.head(5)['Element'])}")
-        print(f"   • Ratios géochimiques utiles: {top_5_importance.iloc[0]['Element']}/{top_5_importance.iloc[1]['Element']}")
-        print(f"   • Surveillez particulièrement: {', '.join([e for e in significant_elements[:3]])}")
-        
-        print("\n" + "="*80)
-    
-    def run_complete_analysis(self):
-        """
-        Exécuter l'analyse complète
-        """
-        print("🚀 DÉMARRAGE DE L'ANALYSE GÉOCHIMIQUE COMPLÈTE")
-        print("="*80)
-        
-        # 1. Analyse statistique
-        stats_by_type, anova_results, significant_elements = self.statistical_analysis()
-        
-        # 2. Analyse d'importance des features
-        importance_df = self.feature_importance_analysis()
-        
-        # 3. Analyse des corrélations
-        corr_matrix, type_correlations = self.correlation_analysis()
-        
-        # 4. Visualisations
-        self.create_visualizations(stats_by_type, importance_df, type_correlations)
-        
-        # 5. Rapport de synthèse
-        self.generate_summary_report(stats_by_type, importance_df, type_correlations, significant_elements)
-        
-        return {
-            'stats_by_type': stats_by_type,
-            'importance_df': importance_df,
-            'type_correlations': type_correlations,
-            'significant_elements': significant_elements,
-            'anova_results': anova_results
-        }
+    """Analyse des relations entre composition et Type d'échantillon."""
 
-# Utilisation
+    def __init__(self, file_path=DEFAULT_DATA_PATH, outdir=RESULTS_DIR / "geochemical",
+                 random_state=RANDOM_STATE):
+        self.outdir = Path(outdir)
+        self.outdir.mkdir(parents=True, exist_ok=True)
+        self.random_state = random_state
+        self.df = load_encoded(file_path)
+        self.features = [c for c in FEATURE_COLUMNS if c in self.df.columns]
+
+    # --- Statistiques descriptives ---
+    def statistical_analysis(self) -> pd.DataFrame:
+        """Médianes par Type et test de Kruskal-Wallis (descriptif)."""
+        rows = []
+        for col in self.features:
+            groups = [self.df.loc[self.df[TARGET_COL] == c, col].dropna() for c in CLASSES]
+            groups = [g for g in groups if len(g)]
+            if len(groups) < 2 or all(g.nunique() <= 1 for g in groups):
+                h, p = np.nan, np.nan
+            else:
+                try:
+                    h, p = stats.kruskal(*groups)
+                except ValueError:  # toutes les valeurs identiques
+                    h, p = np.nan, np.nan
+            row = {"variable": col, "kruskal_H": h, "p_value": p}
+            for cls in CLASSES:
+                row[f"mediane_{cls}"] = self.df.loc[self.df[TARGET_COL] == cls, col].median()
+            rows.append(row)
+        result = pd.DataFrame(rows).sort_values("kruskal_H", ascending=False)
+        result["significatif_p<0.05"] = result["p_value"] < 0.05
+        result.to_csv(self.outdir / "statistiques_par_type.csv", index=False)
+        logger.info("%d variables diffèrent significativement entre Types (Kruskal-Wallis, p < 0,05)",
+                    int(result["significatif_p<0.05"].sum()))
+        return result
+
+    # --- Importance des variables (hold-out) ---
+    def feature_importance_analysis(self) -> tuple[pd.DataFrame, float]:
+        """RandomForest entraîné sur 80 %, importance par permutation sur les 20 % restants."""
+        X, y = self.df[self.features], self.df[TARGET_COL]
+        train_idx, test_idx = split_indices(y, test_size=0.2, random_state=self.random_state)
+        model = build_pipeline("rf", self.random_state).fit(X.iloc[train_idx], y.iloc[train_idx])
+        X_test, y_test = X.iloc[test_idx], y.iloc[test_idx]
+        f1 = f1_score(y_test, model.predict(X_test), average="macro")
+        perm = permutation_importance(model, X_test, y_test, scoring="f1_macro",
+                                      n_repeats=10, random_state=self.random_state)
+        importance = pd.DataFrame({
+            "variable": self.features, "importance": perm.importances_mean, "std": perm.importances_std,
+        }).sort_values("importance", ascending=False)
+        importance.to_csv(self.outdir / "importance_permutation_holdout.csv", index=False)
+        logger.info("RandomForest : macro-F1 sur le jeu de test = %.3f", f1)
+        return importance, f1
+
+    # --- Corrélations (descriptif) ---
+    def correlation_analysis(self) -> tuple[pd.DataFrame, pd.Series]:
+        """Corrélation de Spearman avec le Type ordonné et entre variables."""
+        type_code = self.df[TARGET_COL].map(TYPE_ORDER)
+        type_corr = self.df[self.features].corrwith(type_code, method="spearman")
+        type_corr = type_corr.reindex(type_corr.abs().sort_values(ascending=False).index)
+        type_corr.rename("spearman_vs_type").to_csv(self.outdir / "correlations_avec_type.csv")
+        corr_matrix = self.df[self.features].corr(method="spearman")
+        corr_matrix.to_csv(self.outdir / "matrice_correlation_spearman.csv")
+        return corr_matrix, type_corr
+
+    # --- Figures ---
+    def create_visualizations(self, importance: pd.DataFrame, type_corr: pd.Series,
+                              corr_matrix: pd.DataFrame) -> None:
+        counts = self.df[TARGET_COL].value_counts().reindex(CLASSES, fill_value=0)
+        fig, axes = plt.subplots(1, 3, figsize=(20, 6))
+        axes[0].bar(counts.index, counts.values, color=[TYPE_COLORS[c] for c in counts.index])
+        for i, v in enumerate(counts.values):
+            axes[0].text(i, v, str(v), ha="center", va="bottom", fontweight="bold")
+        axes[0].set_title("Répartition des Types")
+        axes[0].set_ylabel("Nombre d'échantillons")
+
+        top = importance.head(10).iloc[::-1]
+        axes[1].barh(top["variable"], top["importance"], xerr=top["std"], color="#4C72B0")
+        axes[1].set_title("Importance par permutation (jeu de test)")
+        axes[1].set_xlabel("Baisse du macro-F1")
+
+        tc = type_corr.head(15).iloc[::-1]
+        axes[2].barh(tc.index, tc.values, color=["#C44E52" if v > 0 else "#4C72B0" for v in tc.values])
+        axes[2].axvline(0, color="black", lw=0.8)
+        axes[2].set_title("Corrélation de Spearman avec le Type\n(> 0 : plus élevé vers MINERAI)")
+        fig.tight_layout()
+        fig.savefig(self.outdir / "vue_ensemble.png", dpi=150)
+        plt.close(fig)
+
+        # Boîtes à moustaches des 6 variables les plus importantes (échelle log)
+        top6 = importance.head(6)["variable"].tolist()
+        fig, axes = plt.subplots(2, 3, figsize=(16, 9))
+        for ax, col in zip(axes.flat, top6):
+            sns.boxplot(data=self.df, x=TARGET_COL, y=col, order=CLASSES, hue=TARGET_COL,
+                        palette=TYPE_COLORS, legend=False, ax=ax)
+            if (self.df[col] > 0).all():
+                ax.set_yscale("log")
+            ax.set_title(col)
+            ax.set_xlabel("")
+        fig.suptitle("Distribution par Type des variables les plus importantes")
+        fig.tight_layout()
+        fig.savefig(self.outdir / "boxplots_top_variables.png", dpi=150)
+        plt.close(fig)
+
+        fig, ax = plt.subplots(figsize=(14, 12))
+        sns.heatmap(corr_matrix, cmap="RdBu_r", center=0, vmin=-1, vmax=1, square=True, ax=ax,
+                    cbar_kws={"label": "Spearman"})
+        ax.set_title("Matrice de corrélation (Spearman)")
+        fig.tight_layout()
+        fig.savefig(self.outdir / "heatmap_correlations.png", dpi=150)
+        plt.close(fig)
+
+    # --- Rapport ---
+    def generate_summary_report(self, stats_df, importance, f1, type_corr) -> Path:
+        path = self.outdir / "RAPPORT.md"
+        sig = stats_df.loc[stats_df["significatif_p<0.05"], "variable"].tolist()
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("# Rapport - Relations géochimiques\n\n")
+            f.write(f"Échantillons : {len(self.df)} "
+                    f"({self.df[TARGET_COL].value_counts().reindex(CLASSES, fill_value=0).to_dict()})\n\n")
+            f.write("## Importance des variables (évaluée sur jeu de test)\n\n")
+            f.write(f"RandomForest, macro-F1 sur le jeu de test : {f1:.3f}\n\n```\n")
+            f.write(importance.head(10).to_string(index=False))
+            f.write("\n```\n\n## Corrélation avec le Type (descriptif)\n\n```\n")
+            f.write(type_corr.head(10).to_string())
+            f.write("\n```\n\n## Tests de Kruskal-Wallis (descriptif)\n\n")
+            f.write(f"{len(sig)} variables significatives (p < 0,05) : {', '.join(sig[:10])}\n\n```\n")
+            f.write(stats_df.head(15).to_string(index=False))
+            f.write("\n```\n")
+        return path
+
+    def run_complete_analysis(self) -> dict:
+        stats_df = self.statistical_analysis()
+        importance, f1 = self.feature_importance_analysis()
+        corr_matrix, type_corr = self.correlation_analysis()
+        self.create_visualizations(importance, type_corr, corr_matrix)
+        report = self.generate_summary_report(stats_df, importance, f1, type_corr)
+        return {"statistics": stats_df, "importance": importance, "holdout_f1_macro": f1,
+                "type_correlations": type_corr, "report": report}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Analyse géochimique générale par Type.")
+    parser.add_argument("--data", default=str(DEFAULT_DATA_PATH), help="Fichier Excel/CSV brut")
+    parser.add_argument("--outdir", default=str(RESULTS_DIR / "geochemical"), help="Dossier de sortie")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+    results = GeochemicalAnalyzer(args.data, args.outdir).run_complete_analysis()
+    print("\nTop 10 variables (importance par permutation, jeu de test) :")
+    print(results["importance"].head(10).to_string(index=False))
+    print(f"\nRapport : {results['report']}")
+
+
 if __name__ == "__main__":
-    # Créer l'analyseur
-    analyzer = GeochemicalAnalyzer("dataset/raw/BDD_ICP.xlsx")
-    
-    # Exécuter l'analyse complète
-    results = analyzer.run_complete_analysis()
-    
-    # Optionnel: Sauvegarder les résultats
-    import pickle
-    with open("geochemical_analysis_results.pkl", "wb") as f:
-        pickle.dump(results, f)
-    
-    print("\n✅ Analyse terminée! Résultats sauvegardés dans 'geochemical_analysis_results.pkl'")
+    main()
