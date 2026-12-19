@@ -1,0 +1,168 @@
+{
+  "model": "extratrees",
+  "model_selection_cv": {
+    "rf": {
+      "cv_f1_macro_mean": 0.8402417689115478,
+      "cv_f1_macro_std": 0.03470573480057006,
+      "cv_balanced_accuracy_mean": 0.8157287511090022,
+      "n_splits": 5
+    },
+    "extratrees": {
+      "cv_f1_macro_mean": 0.8462416520739238,
+      "cv_f1_macro_std": 0.02303383182826211,
+      "cv_balanced_accuracy_mean": 0.8272318895769738,
+      "n_splits": 5
+    },
+    "hgb": {
+      "cv_f1_macro_mean": 0.841196011628105,
+      "cv_f1_macro_std": 0.03099029980952274,
+      "cv_balanced_accuracy_mean": 0.8421359095447848,
+      "n_splits": 5
+    },
+    "svm": {
+      "cv_f1_macro_mean": 0.8403920458306269,
+      "cv_f1_macro_std": 0.029724900130391505,
+      "cv_balanced_accuracy_mean": 0.8384432900186061,
+      "n_splits": 5
+    },
+    "logreg": {
+      "cv_f1_macro_mean": 0.7633089683143588,
+      "cv_f1_macro_std": 0.021508379365363397,
+      "cv_balanced_accuracy_mean": 0.8135229175703296,
+      "n_splits": 5
+    }
+  },
+  "model_params": {
+    "bootstrap": false,
+    "ccp_alpha": 0.0,
+    "class_weight": "balanced",
+    "criterion": "gini",
+    "max_depth": null,
+    "max_features": "sqrt",
+    "max_leaf_nodes": null,
+    "max_samples": null,
+    "min_impurity_decrease": 0.0,
+    "min_samples_leaf": 2,
+    "min_samples_split": 2,
+    "min_weight_fraction_leaf": 0.0,
+    "monotonic_cst": null,
+    "n_estimators": 300,
+    "n_jobs": -1,
+    "oob_score": false,
+    "random_state": 42,
+    "verbose": 0,
+    "warm_start": false
+  },
+  "n_samples": 2279,
+  "class_counts": {
+    "STERILE": 1844,
+    "POTENTIEL": 179,
+    "MINERAI": 256
+  },
+  "n_splits": 5,
+  "n_repeats": 10,
+  "perm_repeats": 3,
+  "seed": 42,
+  "partner": "As (ppm)",
+  "partner_rho": 0.4491468312223514,
+  "cluster": [
+    "Ag (g/t)",
+    "Pb (g/t)",
+    "Cd (g/t)",
+    "Zn (g/t)",
+    "As (ppm)",
+    "Sb (ppm)"
+  ],
+  "cluster_rule": "Ag reste seul avec une coupure à 0.50 (aucun |ρ| > 0.50 avec Ag) ; repli : premier groupe auquel Ag se rattache, hauteur 1-|ρ| = 0.591 (|ρ| moyen = 0.41)",
+  "replacements": [
+    "Hg (ppm)",
+    "Sb (ppm)",
+    "Bi (g/t)",
+    "Co (ppm)"
+  ],
+  "ag_regression": {
+    "r2": 0.7794174245896129,
+    "rmse": 0.777498103957139,
+    "r2_folds": [
+      0.8259317358412557,
+      0.7513197057954322,
+      0.7932771121609766,
+      0.7787107032167312,
+      0.734893390671246
+    ]
+  },
+  "partial_dependence": {
+    "Hg (ppm)": {
+      "P_MINERAI_p01": 0.10204997010230461,
+      "P_MINERAI_p99": 0.37010638194732076,
+      "P_POTENTIEL_p01": 0.09393064917122051,
+      "P_POTENTIEL_p99": 0.1282104980366376,
+      "seuil_P_MINERAI_0.5": null
+    },
+    "Sb (ppm)": {
+      "P_MINERAI_p01": 0.10742724391660982,
+      "P_MINERAI_p99": 0.22717010443285007,
+      "P_POTENTIEL_p01": 0.09876380197321652,
+      "P_POTENTIEL_p99": 0.12988225389363392,
+      "seuil_P_MINERAI_0.5": null
+    },
+    "Bi (g/t)": {
+      "P_MINERAI_p01": 0.13668341377043672,
+      "P_MINERAI_p99": 0.12580955058698629,
+      "P_POTENTIEL_p01": 0.08806415375566844,
+      "P_POTENTIEL_p99": 0.12692777811043932,
+      "seuil_P_MINERAI_0.5": null
+    },
+    "Co (ppm)": {
+      "P_MINERAI_p01": 0.12319111694396641,
+      "P_MINERAI_p99": 0.12994811232630935,
+      "P_POTENTIEL_p01": 0.09867101195040974,
+      "P_POTENTIEL_p99": 0.1602091009354528,
+      "seuil_P_MINERAI_0.5": null
+    }
+  },
+  "extra_tests": {
+    "A1_vs_A5_f1": {
+      "diff_mean": 0.2476381370439713,
+      "diff_ci_low": 0.21143721648890723,
+      "diff_ci_high": 0.2838390575990354,
+      "p_nadeau_bengio": 1.9377332542298275e-18,
+      "t_corrige": 13.746818046116415,
+      "p_wilcoxon": 1.7763568394002505e-15,
+      "cohen_dz": 7.135800376110685
+    }
+  },
+  "missing_by_class": {
+    "Hg (ppm)": {
+      "STERILE": 4.6,
+      "POTENTIEL": 2.8,
+      "MINERAI": 0.4
+    },
+    "Sb (ppm)": {
+      "STERILE": 0.0,
+      "POTENTIEL": 0.0,
+      "MINERAI": 0.0
+    },
+    "Bi (g/t)": {
+      "STERILE": 0.0,
+      "POTENTIEL": 0.0,
+      "MINERAI": 0.0
+    },
+    "Co (ppm)": {
+      "STERILE": 0.1,
+      "POTENTIEL": 0.0,
+      "MINERAI": 0.0
+    }
+  },
+  "n_features": 34,
+  "excluded_features": [
+    "Nb (g/t)",
+    "PF (%)"
+  ],
+  "n_suspicious": 208,
+  "suspicious_by_class": {
+    "STERILE": 207,
+    "POTENTIEL": 1
+  },
+  "runtime_s": 144.20133590698242
+}

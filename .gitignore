@@ -69,3 +69,14 @@ config.json
 # Temporary files
 *.tmp
 *.temp
+
+# Modèles entraînés et sorties générées (jamais versionnés)
+models/*.joblib
+/results/
+# Résultats de l'expérience d'ablation : scores et figures, sans données brutes
+!experiments/ag_ablation/results/*.csv
+!experiments/ag_ablation/results/*.json
+*.pkl
+.pytest_cache/
+!experiments/robustness/results/*.csv
+!experiments/robustness/results/*.json

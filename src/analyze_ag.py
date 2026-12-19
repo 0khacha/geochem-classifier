@@ -1,305 +1,209 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
+"""Relations entre l'argent (Ag) et les autres éléments / oxydes.
+
+- Corrélations Pearson (sur log1p) et Spearman, Ag vs chaque variable
+- Nuages de points Ag vs variables les plus corrélées (échelle log)
+- Régression RandomForest de log1p(Ag) : R² et importance par permutation
+  calculés sur un jeu de test (hold-out) jamais vu à l'entraînement
+- Option Lasso (coefficients signés, même hold-out)
+- Minimums et P10 par Type
+
+Les données sont lues brutes via ``load_encoded`` (mêmes règles de nettoyage
+que l'entraînement), pas depuis un CSV suréchantillonné et normalisé.
+
+Usage :
+    python -m src.analyze_ag --data dataset/raw/BDD_ICP.xlsx [--with-lasso]
 """
-Analyse complète des relations entre l'argent (Ag) et les autres éléments/oxydes.
+from __future__ import annotations
 
-Fonctionnalités :
-- Chargement du dataset (CSV préprocessé recommandé)
-- Détection automatique de la colonne Ag ("Ag" ou "Ag (g/t)")
-- Corrélations (Pearson & Spearman) Ag vs autres variables
-- Visualisations :
-    * Heatmap (colonne Ag)
-    * Bar chart des top corrélations absolues
-    * Scatter plots Ag vs top 6 variables corrélées (coloré par Type si dispo)
-- Régression RandomForestRegressor pour expliquer Ag
-    * R², RMSE
-    * Importances des variables (bar chart)
-- (Optionnel) Régression Lasso pour obtenir des coefficients signés (direction)
-- Extraction des minimums et seuils par type (minerai, etc.)
-- Export des résultats dans le dossier results/
-
-Utilisation :
-    python analyze_ag.py \
-        --data dataset/processed/BDD_ICP_balanced.csv \
-        --outdir results_ag \
-        --with-lasso
-
-Prérequis : pandas, numpy, scikit-learn, matplotlib
-
-Note : Si vous voulez partir des données brutes Excel, utilisez votre
-       pipeline preprocess.py pour générer le CSV équilibré d'abord.
-"""
-
-import os
 import argparse
-import warnings
-from typing import Tuple, List
+import logging
+from pathlib import Path
 
-import numpy as np
-import pandas as pd
-import matplotlib.pyplot as plt
-from pandas.plotting import scatter_matrix
+import matplotlib
 
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.linear_model import LassoCV
-from sklearn.model_selection import train_test_split
-from sklearn.metrics import r2_score, mean_squared_error
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+from sklearn.ensemble import RandomForestRegressor  # noqa: E402
+from sklearn.impute import SimpleImputer  # noqa: E402
+from sklearn.inspection import permutation_importance  # noqa: E402
+from sklearn.linear_model import LassoCV  # noqa: E402
+from sklearn.metrics import mean_squared_error, r2_score  # noqa: E402
+from sklearn.model_selection import train_test_split  # noqa: E402
+from sklearn.pipeline import Pipeline  # noqa: E402
+from sklearn.preprocessing import FunctionTransformer, StandardScaler  # noqa: E402
 
-warnings.filterwarnings("ignore", category=UserWarning)
+from src.config import CLASSES, DEFAULT_DATA_PATH, FEATURE_COLUMNS, RANDOM_STATE, RESULTS_DIR, TARGET_COL  # noqa: E402
+from src.preprocess import load_encoded, signed_log1p  # noqa: E402
 
-# -----------------------------
-# Utilitaires
-# -----------------------------
+logger = logging.getLogger(__name__)
 
-def ensure_outdir(path: str) -> None:
-    os.makedirs(path, exist_ok=True)
-
-
-def find_ag_column(df: pd.DataFrame) -> str:
-    """Trouve la colonne Ag de manière robuste ("Ag" ou "Ag (g/t)")."""
-    candidates = [c for c in df.columns if c.strip().lower() in {"ag", "ag (g/t)", "ag g/t"}]
-    if candidates:
-        return candidates[0]
-    # fallback : contient "ag" et pas "mag"/"crag" etc.
-    for c in df.columns:
-        cl = c.strip().lower()
-        if cl.startswith("ag") or cl == "ag (ppm)" or "ag (g/t)" in cl:
-            return c
-    raise ValueError("Impossible de localiser la colonne de l'argent (Ag). Renommez-la en 'Ag' ou 'Ag (g/t)'.")
+AG_COL = "Ag (g/t)"
+TYPE_COLORS = {"STERILE": "#4C72B0", "POTENTIEL": "#DD8452", "MINERAI": "#C44E52"}
 
 
-def find_type_column(df: pd.DataFrame) -> str:
-    for cand in ["Type", "type", "class", "label"]:
-        if cand in df.columns:
-            return cand
-    return ""
+def compute_correlations(df: pd.DataFrame, outdir: Path) -> tuple[pd.Series, pd.Series]:
+    """Corrélations de Ag avec chaque variable (Pearson sur log1p, Spearman)."""
+    features = [c for c in FEATURE_COLUMNS if c in df.columns]
+    logged = df[features].apply(signed_log1p)
+    pearson = logged.corr()[AG_COL].drop(AG_COL).sort_values(ascending=False)
+    spearman = df[features].corr(method="spearman")[AG_COL].drop(AG_COL).sort_values(ascending=False)
+    pearson.rename("pearson_log1p").to_csv(outdir / "correlations_pearson_Ag.csv")
+    spearman.rename("spearman").to_csv(outdir / "correlations_spearman_Ag.csv")
 
-
-def numeric_columns(df: pd.DataFrame, exclude: List[str]) -> List[str]:
-    nums = df.select_dtypes(include=[np.number]).columns.tolist()
-    return [c for c in nums if c not in exclude]
-
-
-# -----------------------------
-# Corrélations
-# -----------------------------
-
-def compute_correlations(df: pd.DataFrame, ag_col: str, outdir: str) -> Tuple[pd.Series, pd.Series]:
-    pearson = df.corr(numeric_only=True)[ag_col].drop(labels=[ag_col]).sort_values(ascending=False)
-    spearman = df.corr(method="spearman", numeric_only=True)[ag_col].drop(labels=[ag_col]).sort_values(ascending=False)
-
-    pearson.to_csv(os.path.join(outdir, "correlations_pearson_Ag.csv"))
-    spearman.to_csv(os.path.join(outdir, "correlations_spearman_Ag.csv"))
-
-    # Heatmap 1-col (Ag)
-    cor = df.corr(numeric_only=True)[[ag_col]].sort_values(by=ag_col, ascending=False)
-    plt.figure(figsize=(4, max(4, len(cor) * 0.3)))
-    plt.imshow(cor.values, aspect='auto')
-    plt.colorbar(label='Corrélation (Pearson)')
-    plt.yticks(range(len(cor.index)), cor.index)
-    plt.xticks([0], [ag_col])
-    plt.title("Corrélations avec Ag")
-    plt.tight_layout()
-    plt.savefig(os.path.join(outdir, "heatmap_Ag.png"), dpi=200)
-    plt.close()
-
-    # Top corrélations absolues
-    abs_sorted = pearson.abs().sort_values(ascending=False)
-    top = abs_sorted.head(min(20, len(abs_sorted)))
-    plt.figure(figsize=(8, max(4, len(top) * 0.35)))
-    plt.barh(top.index[::-1], top.values[::-1])
-    plt.title("Top corrélations absolues avec Ag (Pearson)")
-    plt.xlabel("|corr|")
-    plt.tight_layout()
-    plt.savefig(os.path.join(outdir, "top_abs_correlations_Ag.png"), dpi=200)
-    plt.close()
-
+    top = spearman.reindex(spearman.abs().sort_values(ascending=False).index).head(20)
+    fig, ax = plt.subplots(figsize=(8, max(4, len(top) * 0.35)))
+    ax.barh(top.index[::-1], top.values[::-1],
+            color=["#C44E52" if v < 0 else "#55A868" for v in top.values[::-1]])
+    ax.axvline(0, color="black", lw=0.8)
+    ax.set_xlabel("Corrélation de Spearman avec Ag")
+    ax.set_title("Top corrélations avec Ag")
+    fig.tight_layout()
+    fig.savefig(outdir / "top_correlations_Ag.png", dpi=150)
+    plt.close(fig)
     return pearson, spearman
 
 
-# -----------------------------
-# Visualisations de dispersion
-# -----------------------------
-
-def scatter_top_pairs(df: pd.DataFrame, ag_col: str, type_col: str, pearson: pd.Series, outdir: str, k: int = 6) -> None:
-    # choisir top k par corrélation absolue
-    candidates = pearson.abs().sort_values(ascending=False).head(k).index.tolist()
-    # Préparer couleurs par type si dispo
-    colors = None
-    legend = None
-    if type_col and type_col in df.columns:
-        uniq = sorted(df[type_col].dropna().unique().tolist())
-        color_map = {v: i for i, v in enumerate(uniq)}
-        colors = df[type_col].map(color_map)
-        legend = [(v, i) for i, v in enumerate(uniq)]
-
-    n = len(candidates)
-    cols = 3
-    rows = int(np.ceil(n / cols))
-    plt.figure(figsize=(5*cols, 4*rows))
-    for i, feat in enumerate(candidates, 1):
-        ax = plt.subplot(rows, cols, i)
-        if colors is None:
-            ax.scatter(df[feat], df[ag_col], s=12, alpha=0.7)
-        else:
-            sc = ax.scatter(df[feat], df[ag_col], c=colors, s=12, alpha=0.7)
+def scatter_top_pairs(df: pd.DataFrame, spearman: pd.Series, outdir: Path, k: int = 6) -> None:
+    """Ag vs les ``k`` variables les plus corrélées, couleur par Type."""
+    candidates = spearman.abs().sort_values(ascending=False).head(k).index.tolist()
+    ncols = 3
+    nrows = int(np.ceil(len(candidates) / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(5 * ncols, 4 * nrows), squeeze=False)
+    for ax, feat in zip(axes.flat, candidates):
+        for cls in CLASSES:
+            sub = df[df[TARGET_COL] == cls]
+            ax.scatter(sub[feat], sub[AG_COL], s=10, alpha=0.6, label=cls, color=TYPE_COLORS[cls])
+        ax.set_xscale("symlog", linthresh=0.1)
+        ax.set_yscale("symlog", linthresh=0.1)
         ax.set_xlabel(feat)
-        ax.set_ylabel(ag_col)
-        ax.set_title(f"Ag vs {feat}")
-    if legend is not None:
-        handles = [plt.Line2D([0], [0], marker='o', linestyle='', label=str(v)) for v, _ in legend]
-        plt.legend(handles=handles, title=type_col, bbox_to_anchor=(1.02, 1), loc='upper left')
-    plt.tight_layout()
-    plt.savefig(os.path.join(outdir, "scatter_Ag_top_features.png"), dpi=200)
-    plt.close()
+        ax.set_ylabel(AG_COL)
+        ax.set_title(f"Ag vs {feat} (rho = {spearman[feat]:.2f})")
+    for ax in list(axes.flat)[len(candidates):]:
+        ax.set_visible(False)
+    axes.flat[0].legend(title=TARGET_COL, fontsize=8)
+    fig.tight_layout()
+    fig.savefig(outdir / "scatter_Ag_top_features.png", dpi=150)
+    plt.close(fig)
 
 
-# -----------------------------
-# Régression pour expliquer Ag
-# -----------------------------
+def _split(df: pd.DataFrame, random_state: int):
+    data = df[df[AG_COL].notna()]
+    features = [c for c in FEATURE_COLUMNS if c != AG_COL and c in data.columns]
+    X, y = data[features], np.log1p(data[AG_COL])
+    return train_test_split(X, y, test_size=0.2, random_state=random_state, stratify=data[TARGET_COL])
 
-def regression_rf(df: pd.DataFrame, ag_col: str, type_col: str, outdir: str) -> pd.DataFrame:
-    features = [c for c in df.columns if c not in [ag_col, type_col] and pd.api.types.is_numeric_dtype(df[c])]
-    X = df[features]
-    y = df[ag_col]
 
-    X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
-
-    rf = RandomForestRegressor(random_state=42)
-    rf.fit(X_train, y_train)
-
-    y_pred = rf.predict(X_test)
+def regression_rf(df: pd.DataFrame, outdir: Path, random_state: int = RANDOM_STATE) -> pd.DataFrame:
+    """Prédire log1p(Ag) à partir des autres variables ; évaluation hold-out."""
+    X_train, X_test, y_train, y_test = _split(df, random_state)
+    model = Pipeline([
+        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
+        ("rf", RandomForestRegressor(n_estimators=300, min_samples_leaf=2, n_jobs=-1, random_state=random_state)),
+    ]).fit(X_train, y_train)
+    y_pred = model.predict(X_test)
     r2 = r2_score(y_test, y_pred)
     rmse = float(np.sqrt(mean_squared_error(y_test, y_pred)))
-
-    with open(os.path.join(outdir, "rf_regression_metrics.txt"), "w", encoding="utf-8") as f:
-        f.write(f"R2: {r2:.4f}\n")
-        f.write(f"RMSE: {rmse:.4f}\n")
+    with open(outdir / "rf_regression_metrics.txt", "w", encoding="utf-8") as f:
+        f.write("Cible : log1p(Ag), évaluation sur jeu de test (hold-out)\n")
+        f.write(f"R2: {r2:.4f}\nRMSE (log1p): {rmse:.4f}\n")
         f.write(f"n_train: {len(X_train)}, n_test: {len(X_test)}\n")
+    logger.info("Régression RF de log1p(Ag) : R² test = %.3f, RMSE = %.3f", r2, rmse)
 
-    imp = pd.DataFrame({"Feature": features, "Importance": rf.feature_importances_}).sort_values("Importance", ascending=False)
-    imp.to_csv(os.path.join(outdir, "rf_feature_importance_for_Ag.csv"), index=False)
+    perm = permutation_importance(model, X_test, y_test, n_repeats=10, random_state=random_state)
+    imp = pd.DataFrame({
+        "Feature": X_test.columns, "Importance": perm.importances_mean, "Std": perm.importances_std,
+    }).sort_values("Importance", ascending=False)
+    imp.to_csv(outdir / "rf_feature_importance_for_Ag.csv", index=False)
 
-    top = imp.head(min(15, len(imp)))
-    plt.figure(figsize=(8, max(4, len(top)*0.35)))
-    plt.barh(top["Feature"][::-1], top["Importance"][::-1])
-    plt.title("Importances (RandomForest) pour expliquer Ag")
-    plt.xlabel("Importance")
-    plt.tight_layout()
-    plt.savefig(os.path.join(outdir, "rf_feature_importance_for_Ag.png"), dpi=200)
-    plt.close()
-
+    top = imp.head(15).iloc[::-1]
+    fig, ax = plt.subplots(figsize=(8, 6))
+    ax.barh(top["Feature"], top["Importance"], xerr=top["Std"], color="#4C72B0")
+    ax.set_xlabel("Baisse du R² quand la variable est permutée (jeu de test)")
+    ax.set_title("Variables qui expliquent Ag (importance par permutation)")
+    fig.tight_layout()
+    fig.savefig(outdir / "rf_feature_importance_for_Ag.png", dpi=150)
+    plt.close(fig)
     return imp
 
 
-def regression_lasso(df: pd.DataFrame, ag_col: str, type_col: str, outdir: str) -> pd.DataFrame:
-    features = [c for c in df.columns if c not in [ag_col, type_col] and pd.api.types.is_numeric_dtype(df[c])]
-    X = df[features].values
-    y = df[ag_col].values
+def regression_lasso(df: pd.DataFrame, outdir: Path, random_state: int = RANDOM_STATE) -> pd.DataFrame:
+    """Lasso sur variables log-transformées et standardisées ; coefficients signés."""
+    X_train, X_test, y_train, y_test = _split(df, random_state)
+    model = Pipeline([
+        ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
+        ("log", FunctionTransformer(signed_log1p, feature_names_out="one-to-one")),
+        ("scaler", StandardScaler()),
+        ("lasso", LassoCV(cv=5, random_state=random_state, max_iter=20000)),
+    ]).fit(X_train, y_train)
+    lasso = model.named_steps["lasso"]
+    r2 = r2_score(y_test, model.predict(X_test))
+    coefs = pd.DataFrame({"Feature": X_train.columns, "Coef": lasso.coef_}).sort_values("Coef", ascending=False)
+    coefs.to_csv(outdir / "lasso_coefficients_for_Ag.csv", index=False)
+    with open(outdir / "lasso_alpha.txt", "w", encoding="utf-8") as f:
+        f.write(f"Alpha choisi: {lasso.alpha_:.6f}\nR2 test: {r2:.4f}\n")
+    logger.info("Lasso log1p(Ag) : R² test = %.3f (alpha = %.4g)", r2, lasso.alpha_)
 
-    lasso = LassoCV(alphas=None, cv=5, random_state=42, max_iter=10000)
-    lasso.fit(X, y)
-
-    coefs = pd.DataFrame({"Feature": features, "Coef": lasso.coef_}).sort_values("Coef", ascending=False)
-    coefs.to_csv(os.path.join(outdir, "lasso_coefficients_for_Ag.csv"), index=False)
-
-    k = min(12, len(coefs))
-    top_pos = coefs.sort_values("Coef", ascending=False).head(k//2)
-    top_neg = coefs.sort_values("Coef", ascending=True).head(k//2)
-    top_combined = pd.concat([top_neg, top_pos])
-
-    plt.figure(figsize=(8, max(4, len(top_combined)*0.4)))
-    colors = ["#d62728" if v < 0 else "#2ca02c" for v in top_combined["Coef"].values]
-    plt.barh(top_combined["Feature"], top_combined["Coef"], color=colors)
-    plt.title("Lasso : coefficients (signés) pour Ag")
-    plt.xlabel("Coefficient")
-    plt.tight_layout()
-    plt.savefig(os.path.join(outdir, "lasso_top_signed_coeffs_for_Ag.png"), dpi=200)
-    plt.close()
-
-    with open(os.path.join(outdir, "lasso_alpha.txt"), "w", encoding="utf-8") as f:
-        f.write(f"Alpha choisi: {lasso.alpha_:.6f}\n")
-
+    top = coefs.reindex(coefs["Coef"].abs().sort_values(ascending=False).index).head(12)
+    top = top.sort_values("Coef")
+    fig, ax = plt.subplots(figsize=(8, 5))
+    ax.barh(top["Feature"], top["Coef"], color=["#C44E52" if v < 0 else "#55A868" for v in top["Coef"]])
+    ax.axvline(0, color="black", lw=0.8)
+    ax.set_xlabel("Coefficient (variables standardisées)")
+    ax.set_title("Lasso : coefficients signés pour log1p(Ag)")
+    fig.tight_layout()
+    fig.savefig(outdir / "lasso_top_signed_coeffs_for_Ag.png", dpi=150)
+    plt.close(fig)
     return coefs
 
 
-# -----------------------------
-# Extraction des minimums par type
-# -----------------------------
-
-def compute_minimums(df: pd.DataFrame, type_col: str, outdir: str) -> pd.DataFrame:
-    if not type_col:
-        print("⚠️ Pas de colonne de type trouvée, impossible de calculer les seuils par type.")
-        return pd.DataFrame()
-
+def compute_minimums(df: pd.DataFrame, outdir: Path) -> pd.DataFrame:
+    """Minimum et P10 de chaque variable par Type (statistique descriptive)."""
+    features = [c for c in FEATURE_COLUMNS if c in df.columns]
     results = {}
-    for t, subdf in df.groupby(type_col):
-        results[t] = subdf.min(numeric_only=True)
-        results[f"{t}_p10"] = subdf.quantile(0.10, numeric_only=True)
+    for cls in CLASSES:
+        sub = df.loc[df[TARGET_COL] == cls, features]
+        if sub.empty:
+            continue
+        results[f"{cls}_min"] = sub.min()
+        results[f"{cls}_p10"] = sub.quantile(0.10)
+    res = pd.DataFrame(results)
+    res.to_csv(outdir / "minimums_by_type.csv")
+    return res
 
-    res_df = pd.DataFrame(results)
-    res_df.to_csv(os.path.join(outdir, "minimums_by_type.csv"))
-    return res_df
 
-
-# -----------------------------
-# Main
-# -----------------------------
-
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Analyse des relations entre Ag et les autres variables.")
-    parser.add_argument("--data", type=str, default="dataset/processed/BDD_ICP_balanced.csv", help="Chemin du CSV préprocessé")
-    parser.add_argument("--outdir", type=str, default="results_ag", help="Dossier de sortie")
-    parser.add_argument("--with-lasso", action="store_true", help="Inclure une régression Lasso (coefficients signés)")
-    args = parser.parse_args()
+    parser.add_argument("--data", default=str(DEFAULT_DATA_PATH), help="Fichier Excel/CSV brut")
+    parser.add_argument("--outdir", default=str(RESULTS_DIR / "ag"), help="Dossier de sortie")
+    parser.add_argument("--with-lasso", action="store_true", help="Inclure une régression Lasso")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    ensure_outdir(args.outdir)
+    outdir = Path(args.outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    df = load_encoded(args.data)
 
-    df = pd.read_csv(args.data)
-
-    ag_col = find_ag_column(df)
-    type_col = find_type_column(df)
-
-    df = df.replace([np.inf, -np.inf], np.nan)
-    df = df.dropna(subset=[ag_col])
-    for c in df.columns:
-        if c != ag_col and pd.api.types.is_numeric_dtype(df[c]):
-            df[c] = df[c].fillna(df[c].median())
-
-    pearson, spearman = compute_correlations(df, ag_col, args.outdir)
-
-    scatter_top_pairs(df, ag_col, type_col, pearson, args.outdir, k=6)
-
-    imp_rf = regression_rf(df, ag_col, type_col, args.outdir)
-
+    pearson, spearman = compute_correlations(df, outdir)
+    scatter_top_pairs(df, spearman, outdir)
+    imp = regression_rf(df, outdir)
     if args.with_lasso:
-        _ = regression_lasso(df, ag_col, type_col, args.outdir)
+        regression_lasso(df, outdir)
+    minimums = compute_minimums(df, outdir)
 
-    res_min = compute_minimums(df, type_col, args.outdir)
-
-    with open(os.path.join(args.outdir, "SUMMARY.md"), "w", encoding="utf-8") as f:
-        f.write("# Résultats — Analyse Ag\n\n")
-        f.write("## Corrélations (Pearson — top 10)\n\n")
-        f.write(pearson.abs().sort_values(ascending=False).head(10).to_string())
-        f.write("\n\n## Minimums par type (bruts et p10)\n\n")
-        if not res_min.empty:
-            f.write(res_min.to_string())
-        f.write("\n\n## Fichiers générés\n\n")
-        f.write("- correlations_pearson_Ag.csv\n")
-        f.write("- correlations_spearman_Ag.csv\n")
-        f.write("- heatmap_Ag.png\n")
-        f.write("- top_abs_correlations_Ag.png\n")
-        f.write("- scatter_Ag_top_features.png\n")
-        f.write("- rf_regression_metrics.txt\n")
-        f.write("- rf_feature_importance_for_Ag.csv\n")
-        f.write("- rf_feature_importance_for_Ag.png\n")
-        if args.with_lasso:
-            f.write("- lasso_coefficients_for_Ag.csv\n")
-            f.write("- lasso_top_signed_coeffs_for_Ag.png\n")
-            f.write("- lasso_alpha.txt\n")
-        f.write("- minimums_by_type.csv\n")
-
-    print("✅ Analyse terminée. Résultats dans:", args.outdir)
+    with open(outdir / "SUMMARY.md", "w", encoding="utf-8") as f:
+        f.write("# Résultats - Analyse Ag\n\n")
+        f.write("## Corrélations de Spearman avec Ag (top 10, |rho|)\n\n```\n")
+        f.write(spearman.reindex(spearman.abs().sort_values(ascending=False).index).head(10).to_string())
+        f.write("\n```\n\n## Variables qui expliquent Ag (permutation, jeu de test)\n\n```\n")
+        f.write(imp.head(10).to_string(index=False))
+        f.write("\n```\n\n## Minimums et P10 par Type\n\n```\n")
+        f.write(minimums.to_string())
+        f.write("\n```\n")
+    print(f"\nRésultats écrits dans : {outdir}")
+    print("Top 5 corrélations (Spearman) avec Ag :")
+    print(spearman.reindex(spearman.abs().sort_values(ascending=False).index).head(5).to_string())
 
 
 if __name__ == "__main__":

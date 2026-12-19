@@ -1,0 +1,125 @@
+{
+  "model": "extratrees",
+  "model_selection_cv": {
+    "rf": {
+      "cv_f1_macro_mean": 0.8425473292444503,
+      "cv_f1_macro_std": 0.03548093328111911,
+      "cv_balanced_accuracy_mean": 0.819707976874375,
+      "n_splits": 5
+    },
+    "extratrees": {
+      "cv_f1_macro_mean": 0.8533500126277677,
+      "cv_f1_macro_std": 0.024507847009198926,
+      "cv_balanced_accuracy_mean": 0.8339896861939312,
+      "n_splits": 5
+    },
+    "hgb": {
+      "cv_f1_macro_mean": 0.8401238835923435,
+      "cv_f1_macro_std": 0.029831191131520704,
+      "cv_balanced_accuracy_mean": 0.8406589119660921,
+      "n_splits": 5
+    },
+    "svm": {
+      "cv_f1_macro_mean": 0.8472274711244493,
+      "cv_f1_macro_std": 0.03738111558245791,
+      "cv_balanced_accuracy_mean": 0.840025210922561,
+      "n_splits": 5
+    },
+    "logreg": {
+      "cv_f1_macro_mean": 0.7657571498904303,
+      "cv_f1_macro_std": 0.011663919386010472,
+      "cv_balanced_accuracy_mean": 0.811611632322385,
+      "n_splits": 5
+    }
+  },
+  "n_samples": 2279,
+  "class_counts": {
+    "STERILE": 1844,
+    "POTENTIEL": 179,
+    "MINERAI": 256
+  },
+  "seed": 42,
+  "n_splits": 5,
+  "n_repeats": 10,
+  "missing_pct": {
+    "K2O (%)": 2.0,
+    "Na2O (%)": 1.1,
+    "Ag (g/t)": 0.0,
+    "As (ppm)": 0.9,
+    "Co (ppm)": 0.0,
+    "Cr (g/t)": 0.0,
+    "Ge (g/t)": 9.1,
+    "Hg (ppm)": 4.0,
+    "Mo (ppm)": 0.0,
+    "Nb (g/t)": 72.5,
+    "S (%)": 25.1,
+    "Sr (g/t)": 0.0,
+    "W (g/t)": 16.4,
+    "PF (%)": 31.2
+  },
+  "missing_by_class": {
+    "Ge (g/t)": {
+      "STERILE": 10.7,
+      "POTENTIEL": 5.0,
+      "MINERAI": 0.0
+    },
+    "Nb (g/t)": {
+      "STERILE": 80.0,
+      "POTENTIEL": 24.6,
+      "MINERAI": 52.3
+    },
+    "S (%)": {
+      "STERILE": 29.7,
+      "POTENTIEL": 12.8,
+      "MINERAI": 0.4
+    },
+    "W (g/t)": {
+      "STERILE": 19.4,
+      "POTENTIEL": 8.4,
+      "MINERAI": 0.4
+    },
+    "PF (%)": {
+      "STERILE": 37.0,
+      "POTENTIEL": 14.5,
+      "MINERAI": 0.4
+    }
+  },
+  "high_missing": [
+    "Nb (g/t)",
+    "PF (%)"
+  ],
+  "n_suspicious": 208,
+  "suspicious_by_class": {
+    "STERILE": 207,
+    "POTENTIEL": 1
+  },
+  "values_changed_Lb": {
+    "Al2O3 (%)": 7,
+    "Fe2O3 (%)": 1,
+    "CaO (%)": 28,
+    "MgO (%)": 24,
+    "K2O (%)": 12,
+    "MnO (%)": 13,
+    "TiO2 (%)": 6,
+    "P2O5 (%)": 4,
+    "Na2O (%)": 2,
+    "B (g/t)": 704,
+    "Ba (g/t)": 3,
+    "Be (g/t)": 283,
+    "Bi (g/t)": 1710,
+    "Cr (g/t)": 11,
+    "Li (g/t)": 454,
+    "Nb (g/t)": 19,
+    "Se (g/t)": 2105,
+    "Sn (g/t)": 1820,
+    "W (g/t)": 1419,
+    "Y (g/t)": 2117
+  },
+  "decision": "N-b",
+  "excluded_features": [
+    "Nb (g/t)",
+    "PF (%)"
+  ],
+  "final_condition": "N-b",
+  "runtime_s": 94.10657286643982
+}
